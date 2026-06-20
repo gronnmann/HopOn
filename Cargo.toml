@@ -1,0 +1,53 @@
+[package]
+edition      = "2024"
+name         = "HopOn"
+rust-version = "1.91"
+version      = "0.1.0"
+
+[[bin]]
+name = "HopOn"
+path = "./src/bin/main.rs"
+
+[dependencies]
+esp-hal = { version = "~1.1.0", features = ["esp32", "unstable"] }
+
+esp-rtos = { version = "0.3.0", features = ["esp-alloc", "esp-radio", "esp32", "embassy"] }
+
+esp-bootloader-esp-idf = { version = "0.5.0", features = ["esp32"] }
+
+critical-section = "1.2.0"
+embedded-io = "0.7.1"
+esp-alloc = "0.10.0"
+esp-radio = { version = "0.18.0", features = [
+  "esp-alloc",
+  "esp32",
+  "unstable",
+  "wifi",
+] }
+esp-println = { version = "0.17.0", features = ["esp32"] }
+mipidsi = "0.10.0"
+embedded-hal-bus = "0.3.0"
+embedded-graphics = "0.8.2"
+embassy-executor = "0.10.0"
+embassy-net = { version = "0.9.1", features = ["dhcpv4", "dns", "tcp"] }
+embassy-time = "0.5.1"
+static_cell = "2.1.1"
+heapless = { version = "0.9.3", features = ["serde"] }
+serde = { version = "1.0.228", default-features = false, features = ["derive"] }
+serde-json-core = "0.6.0"
+embedded-io-async = "0.7.0"
+reqwless = { version = "0.14.0", default-features = false, features = ["alloc", "embedded-tls", "rsa"] }
+der = { version = "0.8.0-rc.2", default-features = false, features = ["heapless"] }
+
+
+# For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html
+[profile.dev]
+# The default debug profile is too slow and too big for resource-constrained devices.
+# Always build with some optimizations enabled.
+opt-level = "s"
+
+[profile.release]
+codegen-units = 1     # LLVM can perform better optimizations using a single thread
+debug         = 2     # prefer slower builds but better debugging experience
+lto           = 'fat'
+opt-level     = 's'

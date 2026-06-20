@@ -1,0 +1,20 @@
+{
+  "trackedStops": [
+    {
+      "header": "Name 1",
+      "stopId": "NSR:StopPlace:{id 1}"
+    },
+    {
+      "header": "Name 2",
+      "stopId": "NSR:StopPlace:{id 2}"
+    },
+    {
+      "header": "Name 3",
+      "stopId": "NSR:StopPlace:{id 3}"
+    }
+  ],
+  "filter": {
+    "mode": "all",
+    "rules": []
+  }
+}
