@@ -20,7 +20,7 @@ use embedded_hal_bus::spi::ExclusiveDevice;
 use embassy_net::dns::DnsSocket;
 use embassy_net::tcp::client::{TcpClient, TcpClientState};
 use embassy_net::{Config as NetConfig, DhcpConfig, StackResources};
-use embassy_time::{Duration as EmbassyDuration, Timer};
+use embassy_time::{with_timeout, Duration as EmbassyDuration, Timer};
 use esp_hal::clock::CpuClock;
 use esp_hal::delay::Delay;
 use esp_hal::gpio::{Level, Output, OutputConfig};
@@ -258,6 +258,9 @@ async fn main(spawner: embassy_executor::Spawner) {
                     FetchError::HttpStatus(status) => {
                         esp_println::println!("Fetch failed: HTTP {}", status);
                     }
+                    FetchError::Timeout(stage) => {
+                        esp_println::println!("Fetch failed: timeout during {}", stage);
+                    }
                     other => esp_println::println!("Fetch failed: {:?}", other),
                 }
                 draw_status(&mut display, status_style, "Update failed").unwrap();
@@ -278,10 +281,12 @@ async fn net_task(mut runner: embassy_net::Runner<'static,
 
 #[derive(Debug)]
 enum FetchError {
+    GraphQl,
     Http,
     HttpStatus(u16),
     JsonParse,
     RequestBuild,
+    Timeout(&'static str),
 }
 
 #[derive(serde::Deserialize)]
@@ -444,7 +449,14 @@ impl DepartureBoard {
 #[derive(serde::Deserialize)]
 struct EnturResponse<'a> {
     #[serde(borrow)]
-    data: EnturData<'a>,
+    data: Option<EnturData<'a>>,
+    #[serde(borrow)]
+    errors: Option<Vec<GraphQlError<'a>, 4>>,
+}
+
+#[derive(serde::Deserialize)]
+struct GraphQlError<'a> {
+    message: Option<&'a str>,
 }
 
 #[derive(serde::Deserialize)]
@@ -527,7 +539,7 @@ fn build_entur_request(
 
     write!(
         target,
-        r#"{{"query":"query Departures {{ solsiden: stopPlace(id: \"{}\") {{ estimatedCalls(timeRange: 3600, numberOfDepartures: 10) {{ realtime aimedDepartureTime expectedDepartureTime destinationDisplay {{ frontText }} serviceJourney {{ journeyPattern {{ line {{ publicCode transportMode }} }} }} }} }} dyreHalsesGate: stopPlace(id: \"{}\") {{ estimatedCalls(timeRange: 3600, numberOfDepartures: 10) {{ realtime aimedDepartureTime expectedDepartureTime destinationDisplay {{ frontText }} serviceJourney {{ journeyPattern {{ line {{ publicCode transportMode }} }} }} }} }} brattora: stopPlace(id: \"{}\") {{ estimatedCalls(timeRange: 3600, numberOfDepartures: 10) {{ realtime aimedDepartureTime expectedDepartureTime destinationDisplay {{ frontText }} serviceJourney {{ journeyPattern {{ line {{ publicCode transportMode }} }} }} }} }} }}"}}"#,
+        r#"{{"query":"query Departures($stop0: String!, $stop1: String!, $stop2: String!) {{ solsiden: stopPlace(id: $stop0) {{ estimatedCalls(timeRange: 3600, numberOfDepartures: 10) {{ realtime aimedDepartureTime expectedDepartureTime destinationDisplay {{ frontText }} serviceJourney {{ journeyPattern {{ line {{ publicCode transportMode }} }} }} }} }} dyreHalsesGate: stopPlace(id: $stop1) {{ estimatedCalls(timeRange: 3600, numberOfDepartures: 10) {{ realtime aimedDepartureTime expectedDepartureTime destinationDisplay {{ frontText }} serviceJourney {{ journeyPattern {{ line {{ publicCode transportMode }} }} }} }} }} brattora: stopPlace(id: $stop2) {{ estimatedCalls(timeRange: 3600, numberOfDepartures: 10) {{ realtime aimedDepartureTime expectedDepartureTime destinationDisplay {{ frontText }} serviceJourney {{ journeyPattern {{ line {{ publicCode transportMode }} }} }} }} }} }}","variables":{{"stop0":"{}","stop1":"{}","stop2":"{}"}}}}"#,
         tracked_stops.tracked_stops[0].stop_id,
         tracked_stops.tracked_stops[1].stop_id,
         tracked_stops.tracked_stops[2].stop_id,
@@ -549,24 +561,36 @@ async fn fetch_departures(
     ];
     let mut entur_request: String<ENTUR_REQUEST_SIZE> = String::new();
     build_entur_request(&mut entur_request, tracked_stops)?;
+    esp_println::println!(
+        "Entur request bytes: {}, stops: {}, {}, {}",
+        entur_request.len(),
+        tracked_stops.tracked_stops[0].stop_id,
+        tracked_stops.tracked_stops[1].stop_id,
+        tracked_stops.tracked_stops[2].stop_id,
+    );
 
     let tls = TlsConfig::new(0x1234_5678, tls_read_buffer, tls_write_buffer, TlsVerify::None);
     let mut client = HttpClient::new_with_tls(tcp_client, dns_socket, tls);
 
-    esp_println::println!("Posting GraphQL request to Entur...");
+    esp_println::println!("Entur: opening HTTPS request...");
 
-    let mut request = client
-        .request(Method::POST, constants::ENTUR_ENDPOINT)
+    let mut request = with_timeout(
+        EmbassyDuration::from_secs(15),
+        client.request(Method::POST, constants::ENTUR_ENDPOINT),
+    )
         .await
+        .map_err(|_| FetchError::Timeout("open"))?
         .map_err(|_| FetchError::Http)?
         .headers(&headers)
         .content_type(ContentType::ApplicationJson)
         .body(entur_request.as_bytes());
+    esp_println::println!("Entur: request opened, sending body...");
 
-    let response = request
-        .send(response_buffer)
+    let response = with_timeout(EmbassyDuration::from_secs(20), request.send(response_buffer))
         .await
+        .map_err(|_| FetchError::Timeout("send"))?
         .map_err(|_| FetchError::Http)?;
+    esp_println::println!("Entur HTTP status: {}", response.status.0);
 
     if !response.status.is_successful() {
         return Err(FetchError::HttpStatus(response.status.0));
@@ -583,9 +607,25 @@ async fn fetch_departures(
         })
         .unwrap_or(0);
 
-    let body = response.body().read_to_end().await.map_err(|_| FetchError::Http)?;
+    esp_println::println!("Entur: reading response body...");
+    let body = with_timeout(EmbassyDuration::from_secs(20), response.body().read_to_end())
+        .await
+        .map_err(|_| FetchError::Timeout("body"))?
+        .map_err(|_| FetchError::Http)?;
+    esp_println::println!("Entur response bytes: {}", body.len());
     let (entur_response, _) =
         serde_json_core::from_slice::<EnturResponse<'_>>(body).map_err(|_| FetchError::JsonParse)?;
+
+    if let Some(errors) = entur_response.errors.as_ref() {
+        if let Some(error) = errors.first() {
+            esp_println::println!("Entur GraphQL error: {}", error.message.unwrap_or("unknown"));
+        }
+        return Err(FetchError::GraphQl);
+    }
+
+    if entur_response.data.is_none() {
+        return Err(FetchError::JsonParse);
+    }
 
     Ok(build_board(&entur_response, current_utc_minutes, tracked_stops))
 }
@@ -596,24 +636,29 @@ fn build_board(
     tracked_stops: &TrackedStopsConfig<'_>,
 ) -> DepartureBoard {
     let mut board = DepartureBoard::new(tracked_stops);
+    let data = response.data.as_ref().expect("Entur response missing data");
 
-    fill_stop(
-        &mut board.stops[0],
-        &response.data.solsiden,
-        current_utc_minutes,
-        tracked_stops,
+    esp_println::println!(
+        "Entur counts raw: {}/{}/{}",
+        data.solsiden.estimated_calls.len(),
+        data.dyre_halses_gate.estimated_calls.len(),
+        data.brattora.estimated_calls.len()
     );
+
+    fill_stop(&mut board.stops[0], &data.solsiden, current_utc_minutes, tracked_stops);
     fill_stop(
         &mut board.stops[1],
-        &response.data.dyre_halses_gate,
+        &data.dyre_halses_gate,
         current_utc_minutes,
         tracked_stops,
     );
-    fill_stop(
-        &mut board.stops[2],
-        &response.data.brattora,
-        current_utc_minutes,
-        tracked_stops,
+    fill_stop(&mut board.stops[2], &data.brattora, current_utc_minutes, tracked_stops);
+
+    esp_println::println!(
+        "Entur counts shown: {}/{}/{}",
+        board.stops[0].len,
+        board.stops[1].len,
+        board.stops[2].len
     );
 
     board
