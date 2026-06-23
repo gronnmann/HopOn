@@ -4,6 +4,8 @@ ESP32 Rust departure board for nearby EnTur bus stops.
 
 The app connects to Wi-Fi, calls Entur Journey Planner v3 over HTTPS every 15 seconds, parses the departure JSON, and renders three stop columns on an ST7796 display.
 
+![HopOn departure board showing three Oslo bus stops](docs/example.jpg)
+
 ## Hardware
 
 - ESP32 WROOM-style board

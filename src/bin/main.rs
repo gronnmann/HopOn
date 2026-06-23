@@ -1129,23 +1129,23 @@ fn theme_for(name: Option<&str>) -> Theme {
 /// Named pastel colours (name, Rgb565).
 /// Rgb565::new(r5, g6, b5) where r5 = r8>>3, g6 = g8>>2, b5 = b8>>3.
 static PASTELS: [(&str, Rgb565); 17] = [
-    ("green",    Rgb565::new(21, 57, 20)),  // #A8E6A1
-    ("yellow",   Rgb565::new(31, 60, 20)),  // #FFF3A1
-    ("purple",   Rgb565::new(25, 42, 28)),  // #C9A8E0
-    ("blue",     Rgb565::new(21, 50, 28)),  // #A8C8E0
-    ("pink",     Rgb565::new(30, 42, 25)),  // #F0A8C8
-    ("orange",   Rgb565::new(31, 52, 20)),  // #FFD0A0
-    ("red",      Rgb565::new(30, 42, 21)),  // #F0A8A8
-    ("teal",     Rgb565::new(21, 56, 27)),  // #A8E0D8
-    ("mint",     Rgb565::new(21, 60, 26)),  // #A8F0D0
-    ("lavender", Rgb565::new(26, 42, 30)),  // #D0A8F0
-    ("peach",    Rgb565::new(31, 54, 22)),  // #FFD8B0
-    ("coral",    Rgb565::new(30, 46, 21)),  // #F0B8A8
-    ("lime",     Rgb565::new(25, 60, 21)),  // #C8F0A8
-    ("sky",      Rgb565::new(21, 54, 30)),  // #A8D8F0
-    ("rose",     Rgb565::new(30, 42, 23)),  // #F0A8B8
-    ("cream",    Rgb565::new(30, 58, 25)),  // #F0E8C8
-    ("cyan",     Rgb565::new(21, 60, 30)),  // #A8F0F0
+    ("green",    Rgb565::new(13, 48, 13)),  // #6DC36D
+    ("yellow",   Rgb565::new(26, 48,  8)),  // #D4C040
+    ("purple",   Rgb565::new(22, 32, 26)),  // #B080D0
+    ("blue",     Rgb565::new(14, 42, 27)),  // #70A8D8
+    ("pink",     Rgb565::new(27, 32, 21)),  // #D880A8
+    ("orange",   Rgb565::new(28, 36, 10)),  // #E09050
+    ("red",      Rgb565::new(27, 30, 15)),  // #D87878
+    ("teal",     Rgb565::new(10, 46, 22)),  // #50B8B0
+    ("mint",     Rgb565::new(12, 52, 21)),  // #60D0A8
+    ("lavender", Rgb565::new(21, 34, 28)),  // #A888E0
+    ("peach",    Rgb565::new(29, 42, 14)),  // #E8A870
+    ("coral",    Rgb565::new(28, 34, 15)),  // #E08878
+    ("lime",     Rgb565::new(20, 54, 12)),  // #A0D860
+    ("sky",      Rgb565::new(13, 46, 29)),  // #68B8E8
+    ("rose",     Rgb565::new(28, 32, 20)),  // #E080A0
+    ("cream",    Rgb565::new(27, 50, 16)),  // #D8C880
+    ("cyan",     Rgb565::new(12, 52, 27)),  // #60D0D8
 ];
 
 fn hex_nibble(c: u8) -> Option<u8> {
