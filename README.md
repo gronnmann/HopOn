@@ -37,7 +37,7 @@ HOPON_WIFI_PASSWORD=your-wifi-password
 
 ## Stop Configuration
 
-Tracked stops and filtering live in a local `tracked_stops.json` file. This file is ignored by git so each device/user can have their own stops and filter choices.
+Tracked stops, filtering, theme, brightness, and line colors live in a local `tracked_stops.json` file. This file is ignored by git so each device/user can have their own settings.
 
 Create it from the example:
 
@@ -50,28 +50,51 @@ Minimal config:
 ```json
 {
   "trackedStops": [
-    {
-      "header": "Name 1",
-      "stopId": "NSR:StopPlace:{id 1}"
-    },
-    {
-      "header": "Name 2",
-      "stopId": "NSR:StopPlace:{id 2}"
-    },
-    {
-      "header": "Name 3",
-      "stopId": "NSR:StopPlace:{id 3}"
-    }
+    { "header": "Name 1", "stopId": "NSR:StopPlace:{id 1}" },
+    { "header": "Name 2", "stopId": "NSR:StopPlace:{id 2}" },
+    { "header": "Name 3", "stopId": "NSR:StopPlace:{id 3}" }
   ],
-  "filter": {
-    "mode": "all",
-    "rules": []
-  }
+  "filter": { "mode": "all", "rules": [] }
 }
-
 ```
 
 The current display layout expects exactly three tracked stops.
+
+### Theme
+
+```json
+"theme": "light"
+```
+
+- `"light"` (default) — white background, black text.
+- `"dark"` — black background, white text.
+
+### Backlight brightness
+
+```json
+"brightness": 50
+```
+
+Integer from `0` (off) to `100` (full brightness). Default is `50`. Controls the LCD backlight via hardware PWM.
+
+### Line badge colors
+
+```json
+"lineColors": [
+  { "line": "2",  "color": "green"   },
+  { "line": "10", "color": "yellow"  },
+  { "line": "99", "color": "#FFD0A0" }
+]
+```
+
+Each entry maps a line's `publicCode` string to a color. The `color` field accepts:
+
+- A named pastel: `green`, `yellow`, `purple`, `blue`, `pink`, `orange`, `red`, `teal`, `mint`, `lavender`, `peach`, `coral`, `lime`, `sky`, `rose`, `cream`, `cyan`.
+- A hex color: `#rrggbb`.
+
+Lines not listed automatically cycle through the pastel palette using a stable hash of the line string.
+
+### Filtering
 
 Filter modes:
 
@@ -82,13 +105,10 @@ Filter modes:
 Rule format:
 
 ```json
-{
-  "line": "1",
-  "directions": ["Sentrum"]
-}
+{ "line": "1", "directions": ["Sentrum"] }
 ```
 
-If `directions` is missing or empty, the rule matches every direction for that line. If `directions` contains values, the destination text must contain one of them.
+If `directions` is omitted or empty, the rule matches every direction for that line. If `directions` has values, the destination text must contain one of them.
 
 Whitelist example:
 
@@ -147,7 +167,7 @@ The app queries:
 ```text
 https://api.entur.io/journey-planner/v3/graphql
 ```
-The display shows a colored route badge, minutes until departure, the scheduled/expected `HH:MM`, and destination text. The visible list is capped to keep text readable.
+The display shows a colored pastel route badge, minutes until departure, the scheduled/expected `HH:MM`, and destination text. The visible list is capped to keep text readable. Badge colors follow the `lineColors` config; unmapped lines cycle through the built-in pastel palette.
 
 ## Notes
 

@@ -23,7 +23,8 @@ use embassy_net::{Config as NetConfig, DhcpConfig, StackResources};
 use embassy_time::{with_timeout, Duration as EmbassyDuration, Timer};
 use esp_hal::clock::CpuClock;
 use esp_hal::delay::Delay;
-use esp_hal::gpio::{Level, Output, OutputConfig};
+use esp_hal::gpio::{DriveMode, Level, Output, OutputConfig};
+use esp_hal::ledc::{channel, channel::ChannelIFace, timer, timer::TimerIFace, Ledc, LSGlobalClkSource, LowSpeed};
 use esp_hal::spi::master::Config;
 use esp_hal::spi::master::Spi;
 use esp_hal::spi::Mode;
@@ -54,6 +55,7 @@ const ENTUR_REQUEST_SIZE: usize = 2048;
 const TRACKED_STOPS_JSON: &str = env!("HOPON_TRACKED_STOPS_JSON");
 const MAX_FILTER_RULES: usize = 16;
 const MAX_DIRECTIONS_PER_RULE: usize = 4;
+const MAX_LINE_COLORS: usize = 32;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -147,9 +149,26 @@ async fn main(spawner: embassy_executor::Spawner) {
         esp_println::println!("Tracking {} ({})", stop.header, stop.stop_id);
     }
 
-    let mut backlight = Output::new(
-        peripherals.GPIO27, Level::Low, OutputConfig::default(),
-    );
+    // Backlight via LEDC PWM on GPIO27.
+    let brightness = tracked_stops.brightness.unwrap_or(50).min(100);
+    let mut ledc = Ledc::new(peripherals.LEDC);
+    ledc.set_global_slow_clock(LSGlobalClkSource::APBClk);
+    let mut bl_timer = ledc.timer::<LowSpeed>(timer::Number::Timer0);
+    bl_timer
+        .configure(timer::config::Config {
+            duty: timer::config::Duty::Duty8Bit,
+            clock_source: timer::LSClockSource::APBClk,
+            frequency: Rate::from_khz(5),
+        })
+        .unwrap();
+    let mut bl_channel = ledc.channel(channel::Number::Channel0, peripherals.GPIO27);
+    bl_channel
+        .configure(channel::config::Config {
+            timer: &bl_timer,
+            duty_pct: brightness,
+            drive_mode: DriveMode::PushPull,
+        })
+        .unwrap();
 
     let spi_bus = Spi::new(
         peripherals.SPI2,
@@ -175,8 +194,6 @@ async fn main(spawner: embassy_executor::Spawner) {
     // Wrap SPI bus + CS pin as one SPI device.
     let spi_device = ExclusiveDevice::new_no_delay(spi_bus, lcd_cs).unwrap();
 
-    backlight.set_high();
-
     let mut display_buffer = [0_u8; 512];
 
     let di = SpiInterface::new(
@@ -192,14 +209,21 @@ async fn main(spawner: embassy_executor::Spawner) {
         .init(&mut delay)
         .unwrap();
 
-    display.clear(Rgb565::BLACK).unwrap();
+    let theme = theme_for(tracked_stops.theme);
+    let line_colors: &[LineColor<'_>] = tracked_stops
+        .line_colors
+        .as_ref()
+        .map(|v| v.as_slice())
+        .unwrap_or(&[]);
 
-    let header_style = MonoTextStyle::new(&FONT_7X13_BOLD, Rgb565::WHITE);
-    let text_style = MonoTextStyle::new(&FONT_7X13_BOLD, Rgb565::WHITE);
-    let dim_text_style = MonoTextStyle::new(&FONT_7X13, Rgb565::CSS_GRAY);
-    let badge_text_style = MonoTextStyle::new(&FONT_7X13_BOLD, Rgb565::BLACK);
-    let time_style = MonoTextStyle::new(&FONT_6X10, Rgb565::CSS_DARK_GRAY);
-    let status_style = MonoTextStyle::new(&FONT_6X10, Rgb565::CSS_DARK_GRAY);
+    display.clear(theme.background).unwrap();
+
+    let header_style = MonoTextStyle::new(&FONT_7X13_BOLD, theme.foreground);
+    let text_style = MonoTextStyle::new(&FONT_7X13_BOLD, theme.foreground);
+    let dim_text_style = MonoTextStyle::new(&FONT_7X13, theme.dim);
+    let badge_text_style = MonoTextStyle::new(&FONT_7X13_BOLD, theme.badge_text);
+    let time_style = MonoTextStyle::new(&FONT_6X10, theme.dim);
+    let status_style = MonoTextStyle::new(&FONT_6X10, theme.dim);
 
     static TCP_STATE: StaticCell<TcpClientState<1, 4096, 4096>> = StaticCell::new();
     static TLS_READ_BUFFER: StaticCell<[u8; TLS_BUFFER_SIZE]> = StaticCell::new();
@@ -215,17 +239,19 @@ async fn main(spawner: embassy_executor::Spawner) {
     let tls_write_buffer = TLS_WRITE_BUFFER.init([0; TLS_BUFFER_SIZE]);
     let http_response_buffer = HTTP_RESPONSE_BUFFER.init([0; HTTP_RESPONSE_SIZE]);
     let mut board = DepartureBoard::new(&tracked_stops);
-    draw_static_layout(&mut display, header_style, &board).unwrap();
+    draw_static_layout(&mut display, header_style, theme.grid, &board).unwrap();
     draw_full_board_content(
         &mut display,
         text_style,
         dim_text_style,
         badge_text_style,
         time_style,
+        theme.background,
+        line_colors,
         &board,
     )
     .unwrap();
-    draw_status(&mut display, status_style, "Waiting for first update").unwrap();
+    draw_status(&mut display, status_style, theme.background, "Waiting for first update").unwrap();
 
     loop {
         match fetch_departures(
@@ -246,12 +272,14 @@ async fn main(spawner: embassy_executor::Spawner) {
                     dim_text_style,
                     badge_text_style,
                     time_style,
+                    theme.background,
+                    line_colors,
                     &board,
                     &next_board,
                 )
                 .unwrap();
                 board = next_board;
-                draw_status(&mut display, status_style, "Updated").unwrap();
+                draw_status(&mut display, status_style, theme.background, "Updated").unwrap();
             }
             Err(error) => {
                 match error {
@@ -263,7 +291,7 @@ async fn main(spawner: embassy_executor::Spawner) {
                     }
                     other => esp_println::println!("Fetch failed: {:?}", other),
                 }
-                draw_status(&mut display, status_style, "Update failed").unwrap();
+                draw_status(&mut display, status_style, theme.background, "Update failed").unwrap();
             }
         }
 
@@ -296,6 +324,20 @@ struct TrackedStopsConfig<'a> {
     tracked_stops: Vec<TrackedStop<'a>, STOP_COUNT>,
     #[serde(borrow)]
     filter: Option<FilterConfig<'a>>,
+    /// "light" or "dark"; defaults to light
+    theme: Option<&'a str>,
+    /// Backlight brightness, 0–100 percent; defaults to 50
+    brightness: Option<u8>,
+    /// Per-line badge colors (palette name or #rrggbb)
+    #[serde(rename = "lineColors")]
+    #[serde(borrow)]
+    line_colors: Option<Vec<LineColor<'a>, MAX_LINE_COLORS>>,
+}
+
+#[derive(serde::Deserialize)]
+struct LineColor<'a> {
+    line: &'a str,
+    color: &'a str,
 }
 
 #[derive(Clone, Copy, serde::Deserialize)]
@@ -820,12 +862,13 @@ fn ascii_replacement(character: char) -> char {
 fn draw_static_layout<D>(
     display: &mut D,
     header_style: MonoTextStyle<'_, Rgb565>,
+    grid_color: Rgb565,
     board: &DepartureBoard,
 ) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb565>,
 {
-    let grid_style = PrimitiveStyle::with_stroke(Rgb565::CSS_DARK_GRAY, 1);
+    let grid_style = PrimitiveStyle::with_stroke(grid_color, 1);
     Line::new(Point::new(160, 0), Point::new(160, 304))
         .into_styled(grid_style)
         .draw(display)?;
@@ -850,13 +893,15 @@ fn draw_full_board_content<D>(
     dim_text_style: MonoTextStyle<'_, Rgb565>,
     badge_text_style: MonoTextStyle<'_, Rgb565>,
     time_style: MonoTextStyle<'_, Rgb565>,
+    background: Rgb565,
+    line_colors: &[LineColor<'_>],
     board: &DepartureBoard,
 ) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb565>,
 {
     Rectangle::new(Point::new(1, 26), Size::new(478, 278))
-        .into_styled(PrimitiveStyle::with_fill(Rgb565::BLACK))
+        .into_styled(PrimitiveStyle::with_fill(background))
         .draw(display)?;
 
     for (column, stop) in board.stops.iter().enumerate() {
@@ -873,6 +918,7 @@ where
                     dim_text_style,
                     badge_text_style,
                     time_style,
+                    line_colors,
                 )?;
             }
         }
@@ -887,6 +933,8 @@ fn draw_changed_board_content<D>(
     dim_text_style: MonoTextStyle<'_, Rgb565>,
     badge_text_style: MonoTextStyle<'_, Rgb565>,
     time_style: MonoTextStyle<'_, Rgb565>,
+    background: Rgb565,
+    line_colors: &[LineColor<'_>],
     old_board: &DepartureBoard,
     new_board: &DepartureBoard,
 ) -> Result<(), D::Error>
@@ -902,7 +950,7 @@ where
         }
 
         if old_stop.len == 0 || new_stop.len == 0 {
-            clear_stop_content(display, column)?;
+            clear_stop_content(display, column, background)?;
 
             if new_stop.len == 0 {
                 draw_empty_stop(display, column, dim_text_style)?;
@@ -917,6 +965,7 @@ where
                         dim_text_style,
                         badge_text_style,
                         time_style,
+                        line_colors,
                     )?;
                 }
             }
@@ -932,7 +981,7 @@ where
                 continue;
             }
 
-            clear_departure_row(display, column, row)?;
+            clear_departure_row(display, column, row, background)?;
 
             if let Some(departure) = new_departure {
                 draw_departure_row(
@@ -944,6 +993,7 @@ where
                     dim_text_style,
                     badge_text_style,
                     time_style,
+                    line_colors,
                 )?;
             }
         }
@@ -960,12 +1010,12 @@ fn departures_are_same(old_departure: Option<&Departure>, new_departure: Option<
     }
 }
 
-fn clear_stop_content<D>(display: &mut D, column: usize) -> Result<(), D::Error>
+fn clear_stop_content<D>(display: &mut D, column: usize, background: Rgb565) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb565>,
 {
     Rectangle::new(Point::new(column as i32 * 160 + 1, 26), Size::new(158, 278))
-        .into_styled(PrimitiveStyle::with_fill(Rgb565::BLACK))
+        .into_styled(PrimitiveStyle::with_fill(background))
         .draw(display)
 }
 
@@ -983,14 +1033,14 @@ where
     Ok(())
 }
 
-fn clear_departure_row<D>(display: &mut D, column: usize, row: usize) -> Result<(), D::Error>
+fn clear_departure_row<D>(display: &mut D, column: usize, row: usize, background: Rgb565) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb565>,
 {
     let x = column as i32 * 160 + 1;
     let y = 27 + row as i32 * 43;
     Rectangle::new(Point::new(x, y), Size::new(158, 42))
-        .into_styled(PrimitiveStyle::with_fill(Rgb565::BLACK))
+        .into_styled(PrimitiveStyle::with_fill(background))
         .draw(display)
 }
 
@@ -1003,6 +1053,7 @@ fn draw_departure_row<D>(
     dim_text_style: MonoTextStyle<'_, Rgb565>,
     badge_text_style: MonoTextStyle<'_, Rgb565>,
     time_style: MonoTextStyle<'_, Rgb565>,
+    line_colors: &[LineColor<'_>],
 ) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb565>,
@@ -1010,7 +1061,8 @@ where
     let x = column as i32 * 160 + 5;
     let y = 47 + row as i32 * 43;
 
-    draw_badge(display, x, y - 15, &departure.line, badge_text_style)?;
+    let fill = badge_color(&departure.line, line_colors);
+    draw_badge(display, x, y - 15, &departure.line, fill, badge_text_style)?;
     Text::new(&departure.minutes, Point::new(x + 42, y), text_style).draw(display)?;
     Text::new(&departure.time, Point::new(x + 88, y - 2), time_style).draw(display)?;
     Text::new(&departure.destination, Point::new(x, y + 17), dim_text_style).draw(display)?;
@@ -1023,40 +1075,140 @@ fn draw_badge<D>(
     x: i32,
     y: i32,
     line: &str,
+    badge_fill: Rgb565,
     badge_text_style: MonoTextStyle<'_, Rgb565>,
 ) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb565>,
 {
     Rectangle::new(Point::new(x, y), Size::new(34, 20))
-        .into_styled(PrimitiveStyle::with_fill(badge_color(line)))
+        .into_styled(PrimitiveStyle::with_fill(badge_fill))
         .draw(display)?;
     Text::new(line, Point::new(x + 5, y + 15), badge_text_style).draw(display)?;
 
     Ok(())
 }
 
-fn badge_color(line: &str) -> Rgb565 {
-    match line.as_bytes().first().copied().unwrap_or(b'0') % 6 {
-        0 => Rgb565::BLUE,
-        1 => Rgb565::GREEN,
-        2 => Rgb565::RED,
-        3 => Rgb565::YELLOW,
-        4 => Rgb565::CYAN,
-        _ => Rgb565::MAGENTA,
+// ---------------------------------------------------------------------------
+// Theme
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+struct Theme {
+    background: Rgb565,
+    foreground: Rgb565,
+    dim: Rgb565,
+    grid: Rgb565,
+    badge_text: Rgb565,
+}
+
+fn theme_for(name: Option<&str>) -> Theme {
+    match name {
+        Some("dark") => Theme {
+            background: Rgb565::BLACK,
+            foreground: Rgb565::WHITE,
+            dim: Rgb565::CSS_GRAY,
+            grid: Rgb565::CSS_DARK_GRAY,
+            badge_text: Rgb565::BLACK,
+        },
+        // "light" or anything else (including None) → light theme
+        _ => Theme {
+            background: Rgb565::WHITE,
+            foreground: Rgb565::BLACK,
+            dim: Rgb565::CSS_GRAY,
+            grid: Rgb565::CSS_LIGHT_GRAY,
+            badge_text: Rgb565::BLACK,
+        },
     }
+}
+
+// ---------------------------------------------------------------------------
+// Pastel palette & line badge colours
+// ---------------------------------------------------------------------------
+
+/// Named pastel colours (name, Rgb565).
+/// Rgb565::new(r5, g6, b5) where r5 = r8>>3, g6 = g8>>2, b5 = b8>>3.
+static PASTELS: [(&str, Rgb565); 17] = [
+    ("green",    Rgb565::new(21, 57, 20)),  // #A8E6A1
+    ("yellow",   Rgb565::new(31, 60, 20)),  // #FFF3A1
+    ("purple",   Rgb565::new(25, 42, 28)),  // #C9A8E0
+    ("blue",     Rgb565::new(21, 50, 28)),  // #A8C8E0
+    ("pink",     Rgb565::new(30, 42, 25)),  // #F0A8C8
+    ("orange",   Rgb565::new(31, 52, 20)),  // #FFD0A0
+    ("red",      Rgb565::new(30, 42, 21)),  // #F0A8A8
+    ("teal",     Rgb565::new(21, 56, 27)),  // #A8E0D8
+    ("mint",     Rgb565::new(21, 60, 26)),  // #A8F0D0
+    ("lavender", Rgb565::new(26, 42, 30)),  // #D0A8F0
+    ("peach",    Rgb565::new(31, 54, 22)),  // #FFD8B0
+    ("coral",    Rgb565::new(30, 46, 21)),  // #F0B8A8
+    ("lime",     Rgb565::new(25, 60, 21)),  // #C8F0A8
+    ("sky",      Rgb565::new(21, 54, 30)),  // #A8D8F0
+    ("rose",     Rgb565::new(30, 42, 23)),  // #F0A8B8
+    ("cream",    Rgb565::new(30, 58, 25)),  // #F0E8C8
+    ("cyan",     Rgb565::new(21, 60, 30)),  // #A8F0F0
+];
+
+fn hex_nibble(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Parse a `#rrggbb` hex string into an Rgb565 colour.
+fn parse_hex_color(spec: &str) -> Option<Rgb565> {
+    let b = spec.as_bytes();
+    if b.len() < 7 {
+        return None;
+    }
+    let r = (hex_nibble(b[1])? << 4) | hex_nibble(b[2])?;
+    let g = (hex_nibble(b[3])? << 4) | hex_nibble(b[4])?;
+    let bl = (hex_nibble(b[5])? << 4) | hex_nibble(b[6])?;
+    Some(Rgb565::new(r >> 3, g >> 2, bl >> 3))
+}
+
+/// Resolve a colour spec: either a palette name (case-insensitive) or `#rrggbb`.
+fn resolve_color(spec: &str) -> Option<Rgb565> {
+    if spec.starts_with('#') {
+        parse_hex_color(spec)
+    } else {
+        PASTELS
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(spec))
+            .map(|(_, c)| *c)
+    }
+}
+
+/// Stable hash for cycling unmapped lines through the pastel palette.
+fn line_palette_index(line: &str) -> usize {
+    line.bytes().fold(0usize, |acc, b| acc.wrapping_add(b as usize)) % PASTELS.len()
+}
+
+/// Return the badge fill colour for a line.
+fn badge_color(line: &str, line_colors: &[LineColor<'_>]) -> Rgb565 {
+    for entry in line_colors {
+        if entry.line == line {
+            if let Some(color) = resolve_color(entry.color) {
+                return color;
+            }
+        }
+    }
+    PASTELS[line_palette_index(line)].1
 }
 
 fn draw_status<D>(
     display: &mut D,
     status_style: MonoTextStyle<'_, Rgb565>,
+    background: Rgb565,
     status: &str,
 ) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb565>,
 {
     Rectangle::new(Point::new(0, 305), Size::new(480, 15))
-        .into_styled(PrimitiveStyle::with_fill(Rgb565::BLACK))
+        .into_styled(PrimitiveStyle::with_fill(background))
         .draw(display)?;
     Text::new(status, Point::new(4, 316), status_style).draw(display)?;
 

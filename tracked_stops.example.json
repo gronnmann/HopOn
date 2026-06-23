@@ -16,5 +16,11 @@
   "filter": {
     "mode": "all",
     "rules": []
-  }
+  },
+  "theme": "light",
+  "brightness": 50,
+  "lineColors": [
+    { "line": "1",  "color": "purple"  },
+    { "line": "99", "color": "#A8E6A1" }
+  ]
 }
